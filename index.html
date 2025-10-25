@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Draggable Green Squares</title>
+  <style>
+    :root{ --size:100px }
+    html,body{height:100%;margin:0}
+    body{display:flex;align-items:center;justify-content:center;background:#f4f6f8;font-family:system-ui,Segoe UI,Roboto,Arial}
+
+    .stage{
+      position:relative;
+      width:min(960px,94vw);
+      height:min(640px,74vh);
+      background:linear-gradient(180deg,#fff 0%,#f8fbff 100%);
+      border:1px solid rgba(0,0,0,0.06);
+      box-shadow:0 6px 30px rgba(18,38,63,0.06);
+      border-radius:12px;
+      overflow:hidden;
+    }
+
+    .square{
+      --size:var(--size);
+      width:var(--size);
+      height:var(--size);
+      background: #2ecc71; /* green */
+      border-radius:8px;
+      position:absolute;
+      touch-action:none; /* allow pointer events for dragging on touch */
+      display:flex;align-items:center;justify-content:center;
+      color:white;font-weight:600;user-select:none;cursor:grab;
+      box-shadow:0 6px 18px rgba(46,204,113,0.18), inset 0 -6px 12px rgba(0,0,0,0.04);
+      transition:box-shadow .12s, transform .06s;
+    }
+    .square:active{cursor:grabbing}
+    .dragging{box-shadow:0 14px 36px rgba(46,204,113,0.22);transform:scale(1.02)}
+
+    /* initial positions (will be overridden by JS if desired) */
+    #sq1{left:28px;top:28px}
+    #sq2{right:28px;bottom:28px}
+
+    /* small hint */
+    .hint{position:absolute;left:12px;bottom:10px;font-size:12px;color:#506070}
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div id="sq1" class="square" data-name="A">A</div>
+    <div id="sq2" class="square" data-name="B">B</div>
+    <div class="hint">Drag the squares (supports mouse and touch)</div>
+  </div>
+
+  <script>
+    (function(){
+      // Minimal robust pointer-based drag logic that works for mouse & touch (Pointer Events)
+      const stage = document.getElementById('stage');
+      const squares = Array.from(stage.querySelectorAll('.square'));
+
+      // Keep track of active drag state per element
+      const state = new Map();
+
+      function getBounds() { return stage.getBoundingClientRect(); }
+
+      squares.forEach(el => {
+        // Initialize translate values so we can use transform for smoother dragging
+        const rect = el.getBoundingClientRect();
+        const stageRect = getBounds();
+        // compute initial translate based on absolute position in the stage
+        const initialX = rect.left - stageRect.left;
+        const initialY = rect.top - stageRect.top;
+        el.style.transform = `translate(${initialX}px, ${initialY}px)`;
+        // make absolutely positioned element sit at 0,0 since we moved it with transform
+        el.style.left = '0px';
+        el.style.top = '0px';
+
+        // pointer events
+        el.addEventListener('pointerdown', onPointerDown);
+      });
+
+      // When window resizes, keep elements inside stage by clamping their positions
+      window.addEventListener('resize', () => {
+        squares.forEach(clampToStage);
+      });
+
+      function onPointerDown(e) {
+        e.preventDefault();
+        const el = e.currentTarget;
+        el.setPointerCapture(e.pointerId);
+        el.classList.add('dragging');
+
+        const transform = getTranslate(el);
+        const start = { x: e.clientX, y: e.clientY };
+        const offset = { x: start.x - transform.x, y: start.y - transform.y };
+
+        const info = { pointerId: e.pointerId, offset };
+        state.set(el, info);
+
+        // raise z-index
+        el.style.zIndex = 1000;
+
+        function onPointerMove(ev) {
+          if (!state.has(el) || state.get(el).pointerId !== ev.pointerId) return;
+          const nx = ev.clientX - info.offset.x;
+          const ny = ev.clientY - info.offset.y;
+          setTranslate(el, nx, ny);
+        }
+
+        function onPointerUp(ev) {
+          if (!state.has(el) || state.get(el).pointerId !== ev.pointerId) return;
+          el.releasePointerCapture(ev.pointerId);
+          el.classList.remove('dragging');
+          state.delete(el);
+          // clamp inside stage
+          clampToStage(el);
+          // reset z
+          el.style.zIndex = '';
+
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
+        }
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+      }
+
+      function getTranslate(el){
+        const st = window.getComputedStyle(el);
+        const mat = new DOMMatrixReadOnly(st.transform);
+        return { x: mat.m41, y: mat.m42 };
+      }
+      function setTranslate(el, x, y){
+        // clamp to stage bounds roughly while dragging for snappier UX
+        const stageRect = getBounds();
+        const size = parseFloat(getComputedStyle(el).getPropertyValue('--size')) || el.offsetWidth;
+        const minX = 0; const minY = 0;
+        const maxX = Math.max(0, stageRect.width - size);
+        const maxY = Math.max(0, stageRect.height - size);
+        const cx = Math.min(maxX, Math.max(minX, x));
+        const cy = Math.min(maxY, Math.max(minY, y));
+        el.style.transform = `translate(${cx}px, ${cy}px)`;
+      }
+
+      function clampToStage(el){
+        const transform = getTranslate(el);
+        setTranslate(el, transform.x, transform.y); // setTranslate clamps
+      }
+
+      // Make squares keyboard-accessible: arrow keys move the focused square
+      squares.forEach(el => {
+        el.tabIndex = 0;
+        el.addEventListener('keydown', (e) => {
+          const step = e.shiftKey ? 20 : 8;
+          const t = getTranslate(el);
+          if (e.key === 'ArrowLeft') { setTranslate(el, t.x - step, t.y); e.preventDefault(); }
+          if (e.key === 'ArrowRight') { setTranslate(el, t.x + step, t.y); e.preventDefault(); }
+          if (e.key === 'ArrowUp') { setTranslate(el, t.x, t.y - step); e.preventDefault(); }
+          if (e.key === 'ArrowDown') { setTranslate(el, t.x, t.y + step); e.preventDefault(); }
+        });
+      });
+
+      // Optional: prevent text selection while dragging anywhere
+      document.addEventListener('selectstart', (e) => {
+        if ([...state.keys()].length) e.preventDefault();
+      });
+
+    })();
+  </script>
+</body>
+</html>
